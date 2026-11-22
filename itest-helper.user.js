@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         iTEST 答题助手
 // @namespace    https://github.com/itest-helper
-// @version      2.0.1
-// @description  iTEST 作答页提取题目（单词填空/选词填空/选择题/听力）并调用大模型给出答案，支持自动填入、自动翻页；听力可自动转写音频；成绩报告页可收集参考答案建本地题库
+// @version      2.0.2
+// @description  iTEST 作答页提取题目（单词填空/选词填空/选择题/听力）并调用大模型给出答案，支持自动填入、自动翻页；听力可自动转写音频；答题自动入库
 // @author       DSH
 // @match        *://*.unipus.cn/*
 // @match        *://itestcloud.unipus.cn/*
@@ -22,7 +22,7 @@
    * 0. 基础配置
    * ===================================================================== */
 
-  const VERSION = '2.0.1';
+  const VERSION = '2.0.2';
   const CFG_KEY = 'itest-vocab-cfg';
   const BANK_KEY = 'itest-vocab-bank';
 
@@ -961,6 +961,36 @@
     return inter / Math.min(ta.size, tb.size);
   }
 
+  // 题干归一化，用于自动入库去重
+  function normStem(s) {
+    return (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 120);
+  }
+
+  // 把本次答出来的题自动存进本地题库（听力那种只有题号的跳过）
+  function autoSaveToBank() {
+    const bank = loadBank();
+    const seen = new Set(bank.map(e => normStem(e.stem)));
+    let added = 0;
+
+    for (const q of state.current) {
+      const a = state.answers.get(stemKey(q));
+      if (!a || !a.a) continue;
+      if (a.note === '题库命中') continue;          // 本来就是题库来的，不用再存
+      const stem = (q.plain || '').trim();
+      if (stem.length < 8) continue;                // "3." 这种没信息量
+      if (!/[A-Za-z]{3,}/.test(stem)) continue;     // 至少得有点英文正文
+      const key = normStem(stem);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      bank.push({ n: q.n || 0, stem: stem, answer: a.a, type: q.type || '', ts: Date.now() });
+      added++;
+    }
+
+    if (!added) return 0;
+    saveBank(bank.slice(-2000));                    // 只留最近 2000 条
+    return added;
+  }
+
   function lookupBank(q, bank) {
     let best = null;
     for (const e of bank) {
@@ -1324,6 +1354,9 @@
           if (ans) state.answers.set(stemKey(todo[i]), ans);
         }
       }
+      const savedN = autoSaveToBank();
+      if (savedN) toast(`已自动入库 +${savedN} 题`, 1800);
+
       const missing = state.current.filter(q => !state.answers.has(stemKey(q)));
       setStatus(missing.length ? `完成，${missing.length} 题无答案` : '当前题目已出答案');
       render();
@@ -1361,6 +1394,9 @@
         const ans = byN.get(Number(m ? m[1] : 0)) || list[i] || null;
         if (ans) state.answers.set(stemKey(q), { a: ans.a, note: ans.note || '听力' });
       });
+
+      const savedN = autoSaveToBank();
+      if (savedN) toast(`已自动入库 +${savedN} 题`, 1800);
 
       const missing = state.current.filter(q => !state.answers.has(stemKey(q)));
       setStatus(missing.length ? `完成，${missing.length} 题无答案` : '当前题目已出答案（依据转写）');

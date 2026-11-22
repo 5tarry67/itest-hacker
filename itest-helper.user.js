@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iTEST 答题助手
 // @namespace    https://github.com/itest-helper
-// @version      2.0.0
+// @version      2.0.1
 // @description  iTEST 作答页提取题目（单词填空/选词填空/选择题/听力）并调用大模型给出答案，支持自动填入、自动翻页；听力可自动转写音频；成绩报告页可收集参考答案建本地题库
 // @author       DSH
 // @match        *://*.unipus.cn/*
@@ -22,7 +22,7 @@
    * 0. 基础配置
    * ===================================================================== */
 
-  const VERSION = '2.0.0';
+  const VERSION = '2.0.1';
   const CFG_KEY = 'itest-vocab-cfg';
   const BANK_KEY = 'itest-vocab-bank';
 
@@ -788,12 +788,12 @@
   // 所以从游标开始连试几段，取「最长」的那段当正文。
   async function transcribeForScreen(qsig) {
     const all = collectAudioCandidates();
-    if (!all.length) throw new Error('没找到音频地址（可能是流式播放）');
+    if (!all.length) throw new Error('没找到音频：先点页面上的「开始听力考试」，或点「转写 → 重新抓取音频」');
 
     const media = all.filter(c => /^https?:/i.test(c.url)).map(c => c.url);
     if (!media.length) {
       const el = all.find(c => c.kind === 'element' || c.kind === 'source');
-      if (!el) throw new Error('没找到音频地址（可能是流式播放）');
+      if (!el) throw new Error('没找到音频：先点页面上的「开始听力考试」，或点「转写 → 重新抓取音频」');
       const key = el.url + '#' + qsig;
       let tx = state.transcripts.get(key);
       if (!tx) { tx = await transcribeAudio(el.url); state.transcripts.set(key, tx); }
@@ -1120,6 +1120,13 @@
     if (act === 'solve') return doSolve(true);
     if (act === 'fill') return doFill();
     if (act === 'next') return goNext();
+    if (act === 'reaudio') {
+      resetAudioCache();
+      toast('已清空音频缓存，重新抓取并转写…', 2500);
+      state.view = 'main';
+      render();
+      return doSolve(true);
+    }
     if (act === 'nextaudio') {
       const qsig = state.current.map(stemKey).join(',');
       const media = collectAudioCandidates().filter(c => /^https?:/i.test(c.url)).length || 1;
@@ -1442,10 +1449,23 @@
     else { doFill(); scheduleNext(); }
   }
 
+  // 清空所有音频相关的状态与转写缓存，下次作答会重新扫描候选、重新下载转写
+  function resetAudioCache() {
+    state.audioCursor = -1;
+    state.audioSig = '';
+    state.lastAudioSrc = '';
+    state.audioRanked = null;
+    if (state.audioUsed) state.audioUsed = new Set();
+    state.audioOverride = null;
+    state.transcripts.clear();
+    lastSig = '';
+  }
+
   function renderTranscript() {
     const list = [...state.transcripts.entries()];
     const head = `<div class="row">
         <button class="act" data-act="transcript">← 返回</button>
+        <button class="act" data-act="reaudio">重新抓取音频</button>
         <button class="act" data-act="nextaudio">换一段音频重算</button>
         <button class="act" data-act="copytrans" ${list.length ? '' : 'disabled'}>复制全部</button>
       </div>`;
